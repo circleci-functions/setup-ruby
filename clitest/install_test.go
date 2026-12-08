@@ -93,6 +93,19 @@ func TestCLI_Install_ResolvesVersion(t *testing.T) {
 	}
 }
 
+func TestCLI_Install_SetsOutputs(t *testing.T) {
+	srv, s, binDir := installEnv(t)
+	rec, pluginURL := newCacheRecorder(t)
+
+	out, err := runIn(t, s, "", map[string]string{"CIRCLECI_PLUGIN_URL": pluginURL}, installArgs(srv, binDir, "--ruby-version", "3.4")...)
+	assert.NilError(t, err, "output: %s", out)
+
+	assert.DeepEqual(t, rec.outputs, map[string]string{
+		"version": "3.4.1",
+		"path":    installRoot(t, s, "3.4.1"),
+	})
+}
+
 func TestCLI_Install_VersionFlagWinsOverFile(t *testing.T) {
 	srv, s, binDir := installEnv(t)
 	file := filepath.Join(t.TempDir(), ".ruby-version")
@@ -447,6 +460,7 @@ func incompleteRestore(t *testing.T, root, marker, result string) string {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]string{"result": "success"})
 	})
+	mux.HandleFunc("/step/output/set", func(http.ResponseWriter, *http.Request) {})
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 	return srv.URL

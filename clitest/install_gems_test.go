@@ -24,11 +24,12 @@ type cacheRecorder struct {
 	mu       sync.Mutex
 	restores [][]string
 	saves    []cacheSave
+	outputs  map[string]string
 }
 
 func newCacheRecorder(t *testing.T) (*cacheRecorder, string) {
 	t.Helper()
-	rec := &cacheRecorder{}
+	rec := &cacheRecorder{outputs: map[string]string{}}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/step/cache/restore", func(w http.ResponseWriter, r *http.Request) {
@@ -53,6 +54,16 @@ func newCacheRecorder(t *testing.T) (*cacheRecorder, string) {
 		rec.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]string{"result": "success"})
+	})
+	mux.HandleFunc("/step/output/set", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Name  string `json:"name"`
+			Value string `json:"value"`
+		}
+		assert.NilError(t, json.NewDecoder(r.Body).Decode(&req))
+		rec.mu.Lock()
+		rec.outputs[req.Name] = req.Value
+		rec.mu.Unlock()
 	})
 
 	srv := httptest.NewServer(mux)

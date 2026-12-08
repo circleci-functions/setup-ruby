@@ -181,6 +181,38 @@ fails the job. Turn it off with `--cache=false`.
 | `--bin-dir` | (empty) | Link `ruby`, `gem` and `bundle` into this directory instead of discovering one on `PATH` |
 | `--cache` | `true` | Set `--cache=false` to disable caching the install |
 
+## Outputs
+
+The install command sets two outputs for later steps to read, once Ruby is
+installed. `install-gems` sets none.
+
+| Output | Type | Set by | Holds |
+|--------|------|--------|-------|
+| `version` | string | install | The exact Ruby version installed, such as `3.4.1`, not the spec asked for (`3.4`, `latest`) |
+| `path` | string | install | The root directory of the Ruby install |
+
+With no version asked for and a Ruby already on `PATH`, setup-ruby installs
+nothing and sets neither output.
+
+Give the step an `id`, and a later step reads an output with
+`${{ steps.<id>.outputs.<name> }}`. The resolved version is useful in a cache
+key, where `3` or `latest` would not say what was installed:
+
+```yaml
+- setup-ruby:
+    id: ruby
+    with:
+      ruby-version: "3"
+- restore_cache:
+    keys:
+      - bundle-ruby-${{ steps.ruby.outputs.version }}-{{ checksum "Gemfile.lock" }}
+- setup-ruby/install-gems
+- save_cache:
+    key: bundle-ruby-${{ steps.ruby.outputs.version }}-{{ checksum "Gemfile.lock" }}
+    paths:
+      - vendor/bundle
+```
+
 ## Installing gems
 
 `install-gems` installs the gems declared by the `Gemfile` in `--app-dir` with
