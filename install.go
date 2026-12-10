@@ -86,12 +86,15 @@ func (c *installCmd) Run(ctx context.Context, client *sdk.Client) error {
 		return err
 	}
 	c.reportLinked(version, root, linked)
+	if err := setOutputs(ctx, client, version, root); err != nil {
+		return err
+	}
 	if linked.Rbenv != "" {
 		fmt.Fprintf(os.Stderr, "setup-ruby: rbenv rehashes after gem install, so the executables of what gem installs resolve by name\n")
 	} else if err := reportGemExecutables(root, version, linked.Dir); err != nil {
 		return err
 	}
-	return setOutputs(ctx, client, version, root)
+	return nil
 }
 
 // setUp applies the settings that hold for whichever Ruby the job uses, for

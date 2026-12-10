@@ -519,3 +519,25 @@ func TestCLI_Install_Errors(t *testing.T) {
 		})
 	}
 }
+
+func TestCLI_Install_SetsOutputsWhenGemExecutablesFail(t *testing.T) {
+	skip.If(t, os.Geteuid() == 0, "root can write into an unwritable directory")
+	srv, s, binDir := installEnv(t)
+	args := installArgs(srv, binDir, "--ruby-version", "3.4")
+
+	out, err := runIn(t, s, "", map[string]string{"GEM_HOME": t.TempDir()}, args...)
+	assert.NilError(t, err, "output: %s", out)
+
+	defaults := filepath.Join(installRoot(t, s, "3.4.1"), "lib", "ruby", "site_ruby", "3.4.0", "rubygems", "defaults")
+	assert.NilError(t, os.MkdirAll(defaults, 0750))
+	assert.NilError(t, os.Chmod(defaults, 0555))       //nolint:gosec // directory must be unwritable for the test
+	t.Cleanup(func() { _ = os.Chmod(defaults, 0755) }) //nolint:gosec // restore permissions so t.TempDir cleanup succeeds
+
+	rec, pluginURL := newCacheRecorder(t)
+	out, err = runIn(t, s, "", map[string]string{"GEM_HOME": "", "CIRCLECI_PLUGIN_URL": pluginURL}, args...)
+	assert.Assert(t, err != nil, "expected a non-zero exit; output: %s", out)
+	assert.DeepEqual(t, rec.outputs, map[string]string{
+		"version": "3.4.1",
+		"path":    installRoot(t, s, "3.4.1"),
+	})
+}
