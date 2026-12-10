@@ -170,6 +170,61 @@ func TestCLI_Install_UsesTheRubyOnPath(t *testing.T) {
 	assert.Equal(t, len(entries), 0, "nothing should be linked into --bin-dir: %v", entries)
 }
 
+// systemRubyStub is a ruby that reports itself for -v, and for -e answers the
+// way the real one does when asked what it is.
+func systemRubyStub(version, description, prefix string) string {
+	return "#!/bin/sh\ncase \"$1\" in\n-e) printf '%s\\n%s\\n%s\\n' '" + version + "' '" + description + "' '" + prefix + "';;\n*) echo 'ruby " + version + " (2023-03-30 revision e51014f9c0) [x86_64-linux]';;\nesac\n"
+}
+
+func TestCLI_Install_SetsOutputsForTheRubyOnPath(t *testing.T) {
+	tests := []struct {
+		name   string
+		script string
+		want   map[string]string
+	}{
+		{
+			name:   "release",
+			script: systemRubyStub("3.2.2", "3.2.2", "/usr/local"),
+			want:   map[string]string{"version": "3.2.2", "path": "/usr/local"},
+		},
+		{
+			name:   "release with a patchlevel",
+			script: systemRubyStub("2.7.8", "2.7.8p225", "/usr/local"),
+			want:   map[string]string{"version": "2.7.8", "path": "/usr/local"},
+		},
+		{
+			name:   "preview",
+			script: systemRubyStub("3.5.0", "3.5.0preview1", "/opt/ruby-3.5.0-preview1"),
+			want:   map[string]string{"version": "3.5.0-preview1", "path": "/opt/ruby-3.5.0-preview1"},
+		},
+		{
+			name:   "path with a space",
+			script: systemRubyStub("3.2.2", "3.2.2", "/opt/my ruby 3.2"),
+			want:   map[string]string{"version": "3.2.2", "path": "/opt/my ruby 3.2"},
+		},
+		{
+			name:   "ruby that will not say what it is",
+			script: "#!/bin/sh\ncase \"$1\" in\n-e) exit 1;;\n*) echo 'ruby 3.2.2 (2023-03-30 revision e51014f9c0) [x86_64-linux]';;\nesac\n",
+			want:   map[string]string{},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, s, binDir := installEnv(t)
+			rec, pluginURL := newCacheRecorder(t)
+			pathDir := t.TempDir()
+			//nolint:gosec // test stub; 0700 so it is executable
+			assert.NilError(t, os.WriteFile(filepath.Join(pathDir, "ruby"), []byte(tc.script), 0700))
+
+			out, err := runIn(t, s, t.TempDir(), map[string]string{"PATH": pathDir, "CIRCLECI_PLUGIN_URL": pluginURL}, installArgs(srv, binDir)...)
+			assert.NilError(t, err, "output: %s", out)
+			assert.Equal(t, srv.Downloads(), 0)
+			assert.DeepEqual(t, rec.outputs, tc.want)
+			assert.Equal(t, strings.Contains(out, "warning: not setting outputs"), len(tc.want) == 0, "output: %s", out)
+		})
+	}
+}
+
 // TestCLI_Install_FailsBeforeDownloadingWithoutSudo covers a ruby on PATH in a
 // directory only sudo can link into, with no sudo to run: install fails
 // before it downloads anything, naming the ways out.

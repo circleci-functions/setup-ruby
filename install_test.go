@@ -2,6 +2,10 @@ package main
 
 import (
 	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"gotest.tools/v3/assert"
@@ -66,4 +70,19 @@ func TestResolve_NoMatch(t *testing.T) {
 			assert.ErrorContains(t, err, tc.wantErr)
 		})
 	}
+}
+
+func TestInspectRuby(t *testing.T) {
+	bin, err := exec.LookPath("ruby")
+	if err != nil {
+		t.Skip("no ruby on PATH")
+	}
+	version, root, err := inspectRuby(bin)
+	assert.NilError(t, err)
+
+	want, err := exec.Command(bin, "-v").Output()
+	assert.NilError(t, err)
+	assert.Check(t, strings.HasPrefix(strings.TrimSpace(string(want)), "ruby "+version), "ruby -v: %s, version: %s", want, version)
+	_, err = os.Stat(filepath.Join(root, "bin"))
+	assert.NilError(t, err, "expected %s to be the root of an install", root)
 }
