@@ -93,6 +93,19 @@ func TestCLI_Install_ResolvesVersion(t *testing.T) {
 	}
 }
 
+func TestCLI_Install_SetsOutputs(t *testing.T) {
+	srv, s, binDir := installEnv(t)
+	rec, pluginURL := newCacheRecorder(t)
+
+	out, err := runIn(t, s, "", map[string]string{"CIRCLECI_PLUGIN_URL": pluginURL}, installArgs(srv, binDir, "--ruby-version", "3.4")...)
+	assert.NilError(t, err, "output: %s", out)
+
+	assert.DeepEqual(t, rec.outputs, map[string]string{
+		"version": "3.4.1",
+		"path":    installRoot(t, s, "3.4.1"),
+	})
+}
+
 func TestCLI_Install_VersionFlagWinsOverFile(t *testing.T) {
 	srv, s, binDir := installEnv(t)
 	file := filepath.Join(t.TempDir(), ".ruby-version")
@@ -155,6 +168,61 @@ func TestCLI_Install_UsesTheRubyOnPath(t *testing.T) {
 	entries, err := os.ReadDir(binDir)
 	assert.NilError(t, err)
 	assert.Equal(t, len(entries), 0, "nothing should be linked into --bin-dir: %v", entries)
+}
+
+// systemRubyStub is a ruby that reports itself for -v, and for -e answers the
+// way the real one does when asked what it is.
+func systemRubyStub(version, description, prefix string) string {
+	return "#!/bin/sh\ncase \"$1\" in\n-e) printf '%s\\n%s\\n%s\\n' '" + version + "' '" + description + "' '" + prefix + "';;\n*) echo 'ruby " + version + " (2023-03-30 revision e51014f9c0) [x86_64-linux]';;\nesac\n"
+}
+
+func TestCLI_Install_SetsOutputsForTheRubyOnPath(t *testing.T) {
+	tests := []struct {
+		name   string
+		script string
+		want   map[string]string
+	}{
+		{
+			name:   "release",
+			script: systemRubyStub("3.2.2", "3.2.2", "/usr/local"),
+			want:   map[string]string{"version": "3.2.2", "path": "/usr/local"},
+		},
+		{
+			name:   "release with a patchlevel",
+			script: systemRubyStub("2.7.8", "2.7.8p225", "/usr/local"),
+			want:   map[string]string{"version": "2.7.8", "path": "/usr/local"},
+		},
+		{
+			name:   "preview",
+			script: systemRubyStub("3.5.0", "3.5.0preview1", "/opt/ruby-3.5.0-preview1"),
+			want:   map[string]string{"version": "3.5.0-preview1", "path": "/opt/ruby-3.5.0-preview1"},
+		},
+		{
+			name:   "path with a space",
+			script: systemRubyStub("3.2.2", "3.2.2", "/opt/my ruby 3.2"),
+			want:   map[string]string{"version": "3.2.2", "path": "/opt/my ruby 3.2"},
+		},
+		{
+			name:   "ruby that will not say what it is",
+			script: "#!/bin/sh\ncase \"$1\" in\n-e) exit 1;;\n*) echo 'ruby 3.2.2 (2023-03-30 revision e51014f9c0) [x86_64-linux]';;\nesac\n",
+			want:   map[string]string{},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, s, binDir := installEnv(t)
+			rec, pluginURL := newCacheRecorder(t)
+			pathDir := t.TempDir()
+			//nolint:gosec // test stub; 0700 so it is executable
+			assert.NilError(t, os.WriteFile(filepath.Join(pathDir, "ruby"), []byte(tc.script), 0700))
+
+			out, err := runIn(t, s, t.TempDir(), map[string]string{"PATH": pathDir, "CIRCLECI_PLUGIN_URL": pluginURL}, installArgs(srv, binDir)...)
+			assert.NilError(t, err, "output: %s", out)
+			assert.Equal(t, srv.Downloads(), 0)
+			assert.DeepEqual(t, rec.outputs, tc.want)
+			assert.Equal(t, strings.Contains(out, "warning: not setting outputs"), len(tc.want) == 0, "output: %s", out)
+		})
+	}
 }
 
 // TestCLI_Install_FailsBeforeDownloadingWithoutSudo covers a ruby on PATH in a
@@ -447,6 +515,7 @@ func incompleteRestore(t *testing.T, root, marker, result string) string {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]string{"result": "success"})
 	})
+	mux.HandleFunc("/step/output/set", func(http.ResponseWriter, *http.Request) {})
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 	return srv.URL
@@ -504,4 +573,26 @@ func TestCLI_Install_Errors(t *testing.T) {
 			assert.Assert(t, strings.Contains(out, tc.wantErr), "expected %q in output: %s", tc.wantErr, out)
 		})
 	}
+}
+
+func TestCLI_Install_SetsOutputsWhenGemExecutablesFail(t *testing.T) {
+	skip.If(t, os.Geteuid() == 0, "root can write into an unwritable directory")
+	srv, s, binDir := installEnv(t)
+	args := installArgs(srv, binDir, "--ruby-version", "3.4")
+
+	out, err := runIn(t, s, "", map[string]string{"GEM_HOME": t.TempDir()}, args...)
+	assert.NilError(t, err, "output: %s", out)
+
+	defaults := filepath.Join(installRoot(t, s, "3.4.1"), "lib", "ruby", "site_ruby", "3.4.0", "rubygems", "defaults")
+	assert.NilError(t, os.MkdirAll(defaults, 0750))
+	assert.NilError(t, os.Chmod(defaults, 0555))       //nolint:gosec // directory must be unwritable for the test
+	t.Cleanup(func() { _ = os.Chmod(defaults, 0755) }) //nolint:gosec // restore permissions so t.TempDir cleanup succeeds
+
+	rec, pluginURL := newCacheRecorder(t)
+	out, err = runIn(t, s, "", map[string]string{"GEM_HOME": "", "CIRCLECI_PLUGIN_URL": pluginURL}, args...)
+	assert.Assert(t, err != nil, "expected a non-zero exit; output: %s", out)
+	assert.DeepEqual(t, rec.outputs, map[string]string{
+		"version": "3.4.1",
+		"path":    installRoot(t, s, "3.4.1"),
+	})
 }

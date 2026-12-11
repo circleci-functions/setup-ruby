@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/circleci-functions/toolkit/pathlink"
@@ -50,6 +51,9 @@ func (c *installCmd) Run(ctx context.Context, client *sdk.Client) error {
 		return err
 	}
 	if !ok {
+		if err := c.setSystemRubyOutputs(ctx, client); err != nil {
+			return err
+		}
 		return c.setUp(ctx, systemRuby{}, wd)
 	}
 
@@ -86,11 +90,67 @@ func (c *installCmd) Run(ctx context.Context, client *sdk.Client) error {
 		return err
 	}
 	c.reportLinked(version, root, linked)
+	if err := setOutputs(ctx, client, version, root); err != nil {
+		return err
+	}
 	if linked.Rbenv != "" {
 		fmt.Fprintf(os.Stderr, "setup-ruby: rbenv rehashes after gem install, so the executables of what gem installs resolve by name\n")
+	} else if err := reportGemExecutables(root, version, linked.Dir); err != nil {
+		return err
+	}
+	return nil
+}
+
+// setSystemRubyOutputs sets the outputs for the Ruby already on PATH, which is
+// what a run that asks for no version uses. A Ruby that won't say what it is
+// leaves the outputs unset rather than failing the step.
+func (c *installCmd) setSystemRubyOutputs(ctx context.Context, client *sdk.Client) error {
+	bin, err := exec.LookPath("ruby")
+	if err != nil {
 		return nil
 	}
-	return reportGemExecutables(root, version, linked.Dir)
+	version, root, err := inspectRuby(bin)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "setup-ruby: warning: not setting outputs: %v\n", err)
+		return nil
+	}
+	return setOutputs(ctx, client, version, root)
+}
+
+// prereleaseSuffix matches what a Ruby description appends to its version for a
+// preview or release candidate, such as preview1 or rc2, and not the p210 of a
+// patchlevel on an older release.
+var prereleaseSuffix = regexp.MustCompile(`^(preview|rc)[0-9]+$`)
+
+// inspectProgram prints, one per line, the version of the Ruby that runs it,
+// the version as its description spells it, which carries the preview or
+// release candidate suffix that RUBY_VERSION leaves off, and the root of its
+// install.
+const inspectProgram = `require "rbconfig"
+puts RUBY_VERSION
+puts RUBY_DESCRIPTION.split[1]
+puts RbConfig::CONFIG["prefix"]`
+
+// inspectRuby asks the Ruby at bin for the version to report as an output, in
+// the form an install reports it, such as 3.4.1 or 3.5.0-preview1, and the
+// root of its install as a native path.
+func inspectRuby(bin string) (version, root string, err error) {
+	out, err := pathlink.Command(bin, "-e", inspectProgram).Output()
+	if err != nil {
+		return "", "", fmt.Errorf("inspect %s: %w", bin, err)
+	}
+	lines := strings.Split(strings.TrimSpace(strings.ReplaceAll(string(out), "\r\n", "\n")), "\n")
+	if len(lines) != 3 {
+		return "", "", fmt.Errorf("inspect %s: unexpected output %q", bin, out)
+	}
+	version, described, root := strings.TrimSpace(lines[0]), strings.TrimSpace(lines[1]), strings.TrimSpace(lines[2])
+	if version == "" || root == "" {
+		return "", "", fmt.Errorf("inspect %s: unexpected output %q", bin, out)
+	}
+	if suffix := strings.TrimPrefix(described, version); prereleaseSuffix.MatchString(suffix) {
+		version += "-" + suffix
+	}
+	return version, filepath.FromSlash(root), nil
 }
 
 // setUp applies the settings that hold for whichever Ruby the job uses, for

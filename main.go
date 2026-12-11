@@ -28,7 +28,7 @@ func run(ctx context.Context, client *sdk.Client) error {
 		kong.Name("setup-ruby"),
 		kong.Description("Install Ruby, and optionally a project's gems, caching what each downloads. Use this function instead of the circleci/ruby orb."),
 		kong.UsageOnError(),
-		functionyaml.Embed(),
+		functionyaml.Embed(outputs...),
 	)
 	kCtx.BindTo(ctx, (*context.Context)(nil))
 	kCtx.Bind(client)
